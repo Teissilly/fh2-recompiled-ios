@@ -1,0 +1,80 @@
+name: Build IPA
+
+on:
+  workflow_dispatch:
+    inputs:
+      iso_url:
+        description: "Direct download link to your game ISO"
+        required: true
+        type: string
+
+jobs:
+  build:
+    runs-on: macos-14
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf "$HOME/Library/Android" || true
+          sudo rm -rf "$HOME/hostedtoolcache" || true
+          sudo rm -rf "$HOME/Library/Developer/CoreSimulator" || true
+          sudo rm -rf /Library/Developer/CoreSimulator || true
+          df -h /
+
+      - name: Install tools
+        run: brew install cmake ninja
+
+      - name: Fetch third-party sources
+        run: python3 tools/fetch_thirdparty.py
+
+      - name: Download game ISO
+        env:
+          ISO_URL: ${{ inputs.iso_url }}
+        run: curl -L --fail -o game.iso "$ISO_URL"
+
+      - name: Extract game files
+        run: |
+          python3 tools/fase1_extraer.py game.iso -o assets/game_root
+          rm -f game.iso
+          df -h /
+
+      - name: Build code generator
+        run: |
+          cmake --preset mac-arm64 -S sdk
+          cmake --build sdk/out/build/mac-arm64 --config Release --target rexglue
+
+      - name: Generate game C++
+        run: |
+          REXGLUE="$(find sdk/out/build/mac-arm64 -name rexglue -type f -perm -u+x | head -1)"
+          REXGLUE="$REXGLUE" tools/codegen.sh app
+          df -h /
+
+      - name: Build SDK for iOS
+        run: |
+          cmake --preset ios-arm64 -S sdk
+          cmake --build sdk/out/build/ios-arm64 --config Release
+
+      - name: Build app (unsigned)
+        run: |
+          cmake --preset ios-arm64 -S app -DFH2_IOS_BUNDLE_IDENTIFIER=com.yourname.fh2
+          cd app/out/build/ios-arm64
+          xcodebuild -project fh2.xcodeproj -target fh2 -configuration Release \
+            -sdk iphoneos CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO
+
+      - name: Package IPA
+        run: |
+          cd app/out/build/ios-arm64/Release-iphoneos
+          mkdir Payload
+          cp -R fh2.app Payload/
+          zip -qr fh2.ipa Payload
+          ls -lh
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fh2-ipa
+          path: app/out/build/ios-arm64/Release-iphoneos/fh2.ipa
+          retention-days: 3
